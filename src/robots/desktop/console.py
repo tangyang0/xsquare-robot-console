@@ -369,6 +369,33 @@ def action(job, cancel):
                 release("控制会话已结束")
 
 
+def recover_once(cancel):
+    """Send once. An RPC result alone cannot establish the hardware state."""
+    if not cancel.is_set():
+        try:
+            subprocess.run(command("recover"), check=True, timeout=10, capture_output=True)
+        except (subprocess.SubprocessError, OSError) as exc:
+            print("Recovery RPC unconfirmed:", type(exc).__name__, getattr(exc, "returncode", None))
+
+    # Only accept samples taken after the command returned, including on timeout.
+    started = clock()
+    while not cancel.is_set():
+        stamp, status = latest.get("status", (0, {}))
+        now = clock()
+        estop = status.get("estop") if stamp > started and now - stamp < 3 else None
+        if estop is False:
+            message = "设备已确认解除急停"
+            if status.get("faults"):
+                message += "，仍有设备告警，请查看诊断"
+            return dict(status="success", message=message)
+        if now - started >= 6:
+            if estop is True:
+                return dict(status="failed", message="设备仍处于急停状态，请检查现场和设备诊断")
+            break
+        cancel.wait(0.1)
+    return dict(status="unknown", message="未确认解除急停，请核对设备状态")
+
+
 def dispatch(body, token):
     global lease, until, active, phase, requested_at
     op = body["op"]
@@ -454,14 +481,25 @@ def dispatch(body, token):
         except (KeyError, TypeError, ValueError):
             raise ValueError("诊断数据不完整或格式异常，请重新检测") from None
     if op == "recover":
-        if active or lease:
-            raise ValueError("请先退出当前控制会话，再进行急停恢复")
-        if recent("status") is not None and recent("status").get("estop") is False:
-            raise ValueError("当前未检测到原厂急停")
-        note("正在请求原厂解除急停")
-        subprocess.run(command("recover"), check=True, timeout=10, capture_output=True)
-        note("原厂急停恢复请求已完成")
-        return {}
+        with lock:
+            if active or lease:
+                raise ValueError("请先退出当前控制会话，再进行急停恢复")
+            estop = (recent("status") or {}).get("estop")
+            if estop is False:
+                return dict(status="success", message="设备当前未处于急停状态")
+            if estop is not True:
+                raise ValueError("急停状态未知，未发送恢复请求")
+            active = cancel = threading.Event()
+            phase = "确认急停状态"
+            note("正在请求原厂解除急停")
+        try:
+            result = recover_once(cancel)
+            note(result["message"])
+            return result
+        finally:
+            with lock:
+                active = None
+                phase = ""
     if op in ("estop", "stop"):
         with lock:
             release("急停请求" if op == "estop" else "停止请求")

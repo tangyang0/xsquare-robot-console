@@ -266,11 +266,16 @@ def main():
         if info.device_sn != c["device_sn"] or info.device_sn != sys.argv[2]:
             raise RuntimeError("设备序列号不匹配")
         if op == "recover":
-            sdk.execute(
+            # Recovery can outlast the short timeout used for other commands.
+            result = sdk.call(
                 "RobotControl",
                 "RecoverEmergencyStop",
+                "xr.sdk.ExecutionResult",
                 sdk.message("google.protobuf.Empty"),
+                timeout=6,
             )
+            if not result.is_success or result.error_code:
+                raise RuntimeError(f"Recovery rejected: {result.error_code}")
             return
         if op == "estop":
             sdk.execute(

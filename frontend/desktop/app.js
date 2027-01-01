@@ -270,16 +270,24 @@ async function stop(op) {
     render();
   }
 }
+let recovering = false;
 $("recover").onclick = () => {
   confirmJob(
     "整机使能 / 恢复",
     "确认现场已排除急停原因。恢复只解除原厂急停状态，不会自动移动、回零或恢复之前的动作。",
     async () => {
+      if (recovering) return;
+      recovering = true;
+      render();
+      toast("正在确认急停状态…", "running");
       try {
-        await api("recover");
-        toast("急停恢复请求已完成，请等待状态更新");
+        const result = await api("recover");
+        toast(result.message || "恢复请求已发送，请核对设备状态", result.status || "unknown");
       } catch (e) {
-        toast("急停恢复失败 · " + e.message, "failed");
+        toast(e.rejected ? e.message : "恢复结果未确认，请核对设备状态", "unknown");
+      } finally {
+        recovering = false;
+        render();
       }
     },
   );
@@ -509,7 +517,7 @@ function render() {
       : "开启控制";
   $("claim").disabled =
     !owner && !!(state.claimed || state.reason || !connected);
-  $("recover").disabled = !connected || !!state.claimed || !!state.busy || s?.estop !== true;
+  $("recover").disabled = recovering || !connected || !!state.claimed || !!state.busy || s?.estop !== true;
   $("recover").title = s?.estop === true ? "解除原厂急停，不会自动运动" : "当前未检测到急停";
   $("mode").textContent =
     state.busy || pending

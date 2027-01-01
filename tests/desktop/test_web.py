@@ -53,23 +53,42 @@ class Desktop(unittest.TestCase):
             with self.assertRaises(ValueError):
                 box_array(bad)
 
-    def test_recover_rpc(self):
-        web.latest["status"] = (
-            web.clock(),
-            {
-                "mode": "idle",
-                "arms": ["idle", "idle"],
-                "enabled": True,
-                "busy": False,
-                "estop": True,
-                "faults": [],
-            },
-        )
-        with patch("src.robots.desktop.console.subprocess.run") as call:
-            web.dispatch({"op": "recover"}, None)
-            call.assert_called_once_with(
-                web.command("recover"), check=True, timeout=10, capture_output=True
-            )
+    def test_recover_feedback(self):
+        for rpc_error, feedback, expected in (
+            (None, False, "success"),
+            (web.subprocess.CalledProcessError(1, "recover"), False, "success"),
+            (web.subprocess.TimeoutExpired("recover", 10), False, "success"),
+            (None, True, "failed"),
+            (None, None, "unknown"),
+        ):
+            with self.subTest(expected=expected, error=rpc_error):
+                now = [100.0]
+                web.latest["status"] = (100, dict(estop=True))
+
+                def advance(event, delay):
+                    now[0] += 1
+                    if feedback is not None and now[0] >= 102:
+                        web.latest["status"] = (now[0], dict(estop=feedback))
+
+                with (
+                    patch.object(web, "clock", side_effect=lambda: now[0]),
+                    patch.object(threading.Event, "wait", advance),
+                    patch.object(web.subprocess, "run", side_effect=rpc_error) as call,
+                ):
+                    result = web.dispatch({"op": "recover"}, None)
+                    call.assert_called_once_with(
+                        web.command("recover"), check=True, timeout=10, capture_output=True
+                    )
+                    self.assertEqual(result["status"], expected)
+                    self.assertIsNone(web.active)
+
+    def test_no_recovery_without_confirmed_estop(self):
+        with patch.object(web.subprocess, "run") as call:
+            self.assertEqual(web.dispatch({"op": "recover"}, None)["status"], "success")
+            web.latest.pop("status")
+            with self.assertRaises(ValueError):
+                web.dispatch({"op": "recover"}, None)
+            call.assert_not_called()
 
     def test_robot_local(self):
         for mode in ("status", "standby", "video", "estop"):
