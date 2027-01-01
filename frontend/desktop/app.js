@@ -519,9 +519,11 @@ function render() {
           ? "已接管"
           : "申请控制权"
         : "只读";
-  $("count").textContent = (state.cams || []).filter(Boolean).length + " / 3";
-  $("snap").disabled = !state.cams?.[focusCam];
-  $("expand").disabled = !!state.busy || mine || !state.cams?.[focusCam];
+  $("count").textContent = camerasEnabled
+    ? (state.cams || []).filter(Boolean).length + " / 3"
+    : "已关闭";
+  $("snap").disabled = !camerasEnabled || !state.cams?.[focusCam];
+  $("expand").disabled = !!state.busy || mine || $("snap").disabled;
   $("expand").title = mine ? "请先退出控制以保持急停可见" : "放大当前相机";
   $("clock").textContent = new Date().toLocaleTimeString("zh-CN", {
     hour12: false,
@@ -617,20 +619,55 @@ async function update() {
   render();
   setTimeout(update, 400);
 }
-update();
-cameras.forEach((view, i) => {
+const videoKey = "xsquare-desktop-cameras-enabled";
+let camerasEnabled = true;
+try {
+  camerasEnabled = localStorage.getItem(videoKey) !== "false";
+} catch { /* Storage may be blocked by the browser. */ }
+
+const cameraFeeds = cameras.map((view, i) => {
   const img = view.querySelector("img");
+  let timer;
   function load() {
-    if (document.hidden || !state.cams?.[i]) return setTimeout(load, 300);
+    if (!camerasEnabled || document.hidden) return;
+    if (!state.cams?.[i]) {
+      timer = setTimeout(load, 300);
+      return;
+    }
     img.src = "/" + i + "?t=" + Date.now();
   }
-  img.onload = () => {
-    view.classList.toggle("offline", !state.cams?.[i]);
-    setTimeout(load, 130);
-  };
-  img.onerror = () => {
+  return function sync() {
+    clearTimeout(timer);
+    img.onload = img.onerror = null;
+    img.removeAttribute("src");
     view.classList.add("offline");
-    setTimeout(load, 500);
+    if (!camerasEnabled || document.hidden) return;
+    img.onload = () => {
+      view.classList.toggle("offline", !state.cams?.[i]);
+      timer = setTimeout(load, 130);
+    };
+    img.onerror = () => {
+      view.classList.add("offline");
+      timer = setTimeout(load, 500);
+    };
+    load();
   };
-  load();
 });
+function syncVideo() {
+  $("views").classList.toggle("video-off", !camerasEnabled);
+  $("viewHint").textContent = camerasEnabled ? "点击切换主视角" : "仅关闭网页预览";
+  $("cameraToggle").textContent = camerasEnabled ? "关闭视频" : "开启视频";
+  $("cameraToggle").setAttribute("aria-pressed", String(camerasEnabled));
+  cameraFeeds.forEach(sync => sync());
+  render();
+}
+$("cameraToggle").onclick = () => {
+  camerasEnabled = !camerasEnabled;
+  try {
+    localStorage.setItem(videoKey, String(camerasEnabled));
+  } catch { /* Keep the selection for this page. */ }
+  syncVideo();
+};
+document.addEventListener("visibilitychange", syncVideo);
+syncVideo();
+update();
